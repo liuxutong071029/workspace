@@ -288,6 +288,14 @@ label input,label select{margin-top:0}
 
 /* ---------- 任务 ---------- */
 .task-group{display:flex; flex-direction:column; gap:10px}
+.task-row{cursor:pointer}
+.routine-row{cursor:pointer}
+.done-badge{background:rgba(124,201,142,.16) !important; color:var(--ok) !important}
+.routine-row.done{opacity:.55}
+.routine-row.done .task-title{text-decoration:line-through; color:var(--muted)}
+.routine-row.done .task-check{background:var(--ok); border-color:var(--ok); color:#fff; animation:checkPop .35s cubic-bezier(.3,1.6,.5,1)}
+.task-row.done .task-check{background:var(--ok); border-color:var(--ok); color:#fff; animation:checkPop .35s cubic-bezier(.3,1.6,.5,1)}
+@keyframes checkPop{from{transform:scale(.5); opacity:.4}to{transform:scale(1); opacity:1}}
 .task-row{
   display:flex; align-items:center; gap:14px; padding:14px 16px;
   border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface-2);
@@ -466,6 +474,9 @@ label input,label select{margin-top:0}
 .sheet-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:14px}
 .sheet-head b{font-size:15px}
 .quick-body{display:flex; flex-direction:column; gap:10px}
+.q-item{display:flex; align-items:center; gap:10px; padding:11px 14px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface-2); font-size:13.5px; color:var(--text-dim); transition:all .2s; text-align:left}
+.q-item:hover{border-color:var(--accent); color:var(--accent); transform:translateX(3px)}
+.q-item .nav-ico{width:18px; height:18px}
 
 /* 主题选择 */
 .theme-grid{display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px}
@@ -1544,12 +1555,16 @@ function renderToday(){
   const qIdx = Math.floor((now - qi) / 864e5) % QUOTES.length;
   document.getElementById("today-quote").textContent = "“" + QUOTES[qIdx] + "”";
 
-  /* 进度环:任务 */
+  /* 进度环:任务(每日例行 + 普通任务一起算) */
+  const routinesT = Store.routines();
+  const rtDone = routinesT.filter(r => Store.isRoutineDone(r.id, k)).length;
   const tasks = Store.state.tasks.filter(t => t.repeat !== "daily");
   const doneN = tasks.filter(t => t.done).length;
-  const tPct = tasks.length ? Math.round(doneN / tasks.length * 100) : 100;
-  Charts.ring(document.getElementById("ring-task"), tPct, 88, { label: "今日任务" });
-  document.getElementById("ring-task-num").textContent = `${doneN}/${tasks.length}`;
+  const totalN = tasks.length + routinesT.length;
+  const doneTotal = doneN + rtDone;
+  const tPct = totalN ? Math.round(doneTotal / totalN * 100) : 100;
+  Charts.ring(document.getElementById("ring-task"), tPct, 88, { label: "今日任务与例行" });
+  document.getElementById("ring-task-num").textContent = `${doneTotal}/${totalN}`;
 
   /* 进度环:喝水 */
   const wk = Utils.todayKey();
@@ -1596,10 +1611,10 @@ function renderRoutineList(el, opts){
     const time = r.routineTime ? `<span class="tag">${Utils.esc(r.routineTime)}</span>` : "";
     const note = r.note ? `<span>${Utils.esc(r.note)}</span>` : "";
     return `
-    <div class="routine-row ${done ? "done" : ""}">
-      <button class="task-check" data-action="routine-toggle" data-id="${r.id}" data-testid="routine-${r.id}" aria-label="完成 ${Utils.esc(r.title)}">✓</button>
+    <div class="routine-row ${done ? "done" : ""}" data-action="routine-toggle" data-id="${r.id}" data-testid="routine-${r.id}" title="点击整行切换完成状态">
+      <button class="task-check" data-action="routine-toggle" data-id="${r.id}" aria-label="完成 ${Utils.esc(r.title)}">${done ? "✓" : ""}</button>
       <div class="task-main"><div class="task-title">${Utils.esc(r.title)}</div>
-        <div class="task-sub">${time}${note}</div></div>
+        <div class="task-sub">${time}${note}${done ? `<span class="tag done-badge">✓ 已完成</span>` : ""}</div></div>
     </div>`;
   }).join("");
 }
@@ -1613,7 +1628,11 @@ function renderTasks(){
   const tasks = Store.state.tasks.filter(t => t.repeat !== "daily");
   document.getElementById("task-count").textContent = `${tasks.filter(t => !t.done).length} 待办 · ${tasks.filter(t => t.done).length} 已完成`;
   let list = [...tasks];
-  if(View.taskFilter === "today") list = list.filter(t => t.due === k || (t.due && t.due <= k && !t.done));
+  if(View.taskFilter === "today") list = list.filter(t => {
+    if(t.due === k) return true;                       /* 今天到期(含已完成) */
+    if(t.done) return t.doneAt && Utils.toKey(new Date(t.doneAt)) === k;  /* 今天完成的保留 */
+    return !!(t.due && t.due < k);                     /* 逾期未完成 */
+  });
   if(View.taskFilter === "open") list = list.filter(t => !t.done);
   if(View.taskFilter === "done") list = list.filter(t => t.done);
   list.sort((a,b) => (a.done - b.done) || ((PRIO_ORDER[a.priority] ?? 2) - (PRIO_ORDER[b.priority] ?? 2)) || (b.createdAt - a.createdAt));
@@ -1627,14 +1646,15 @@ function renderTasks(){
     const dueTxt = t.due ? (t.due === k ? "今天" : (t.due < k ? "已逾期 " + Utils.fmtCN(t.due) : Utils.fmtCN(t.due))) : "";
     const pr = PRIORITY[t.priority] || PRIORITY.low;
     return `
-    <div class="task-row ${t.done ? "done" : ""}">
-      <button class="task-check" data-action="task-toggle" data-id="${t.id}" data-testid="task-toggle-${t.id}" aria-label="完成 ${Utils.esc(t.title)}">✓</button>
+    <div class="task-row ${t.done ? "done" : ""}" data-action="task-toggle" data-id="${t.id}" title="点击整行切换完成状态">
+      <button class="task-check" data-action="task-toggle" data-id="${t.id}" data-testid="task-toggle-${t.id}" aria-label="完成 ${Utils.esc(t.title)}">${t.done ? "✓" : ""}</button>
       <div class="task-main">
         <div class="task-title">${Utils.esc(t.title)}</div>
         <div class="task-sub">
           <span class="tag ${pr.cls}">${pr.label}优先级</span>
           ${t.cat ? `<span class="tag">${Utils.esc(t.cat)}</span>` : ""}
           ${dueTxt ? `<span class="${dueCls}" style="color:var(--danger)">${dueTxt}</span>` : ""}
+          ${t.done ? `<span class="tag done-badge">✓ 已完成</span>` : ""}
         </div>
       </div>
       <div class="task-actions">
@@ -2102,7 +2122,7 @@ const Focus = {
     Focus.tick();
   },
   setMode(min){
-    Focus.mode = min; Focus.reset();
+    Focus.mode = min; Focus.reset(); View.render("focus");
   },
   complete(){
     Focus.pause();
@@ -2407,25 +2427,34 @@ function applyTheme(id, sx, sy){
 function quickSheet(kind){
   const sheet = document.getElementById("quick-sheet");
   const body = document.getElementById("quick-body");
-  let html = "";
+  if(kind === "menu" || !kind){
+    /* 主菜单:6 个快捷入口 */
+    body.innerHTML = `
+      <button class="q-item" data-action="quick-go" data-quick="water"><span class="nav-ico i-water"></span>喝一杯水</button>
+      <button class="q-item" data-action="quick-go" data-quick="workout"><span class="nav-ico i-workout"></span>记运动</button>
+      <button class="q-item" data-action="quick-go" data-quick="metric"><span class="nav-ico i-body"></span>记身体指标</button>
+      <button class="q-item" data-action="quick-go" data-quick="mood"><span class="nav-ico i-mood"></span>打卡心情</button>
+      <button class="q-item" data-action="quick-go" data-quick="diary"><span class="nav-ico i-diary"></span>写日记</button>
+      <button class="q-item" data-action="quick-go" data-quick="task"><span class="nav-ico i-tasks"></span>加任务</button>`;
+    sheet.hidden = false;
+    return;
+  }
   if(kind === "water"){
-    html = `
+    body.innerHTML = `
       <button class="chip-btn" data-action="quick-water" data-ml="${Store.state.settings.cupSize}">💧 一杯 ${Store.state.settings.cupSize}ml</button>
       <button class="chip-btn" data-action="quick-water" data-ml="330">💧 一瓶 330ml</button>
       <button class="chip-btn" data-action="quick-water" data-ml="500">💧 一瓶 500ml</button>
       <button class="chip-btn" data-action="quick-water" data-ml="0">✏️ 自定义</button>
       <p class="muted" style="text-align:center">今日 ${Store.waterToday()} / ${Store.state.settings.waterGoal} ml</p>`;
-  } else {
-    sheet.hidden = true;
-    if(kind === "workout") workoutModal();
-    else if(kind === "metric") metricModal();
-    else if(kind === "mood"){ View.go("mood"); }
-    else if(kind === "diary"){ View.go("diary"); startDiaryEdit(null); }
-    else if(kind === "task") taskModal();
+    sheet.hidden = false;
     return;
   }
-  body.innerHTML = html;
-  sheet.hidden = false;
+  sheet.hidden = true;
+  if(kind === "workout") workoutModal();
+  else if(kind === "metric") metricModal();
+  else if(kind === "mood"){ View.go("mood"); }
+  else if(kind === "diary"){ View.go("diary"); startDiaryEdit(null); }
+  else if(kind === "task") taskModal();
 }
 
 /* ---------- 日记编辑 ---------- */
@@ -2490,15 +2519,27 @@ function bindEvents(){
     const fseg = e.target.closest("#focus-modes .seg-btn");
     if(fseg){ Focus.setMode(Number(fseg.dataset.min)); }
     const cell = e.target.closest(".cal-cell[data-date]");
-    if(cell && cell.dataset.type === "diary"){
-      const ds = Store.state.diaries.filter(d => d.date === cell.dataset.date);
-      if(ds.length === 1) diaryView(ds[0].id);
-      else if(ds.length > 1){
-        openModal(`${Utils.fmtCNFull(cell.dataset.date)} · ${ds.length} 篇日记`, ds.map(d => `
-          <button class="diary-item" style="text-align:left;width:100%;cursor:pointer" data-action="diary-view" data-id="${d.id}">
-            <div class="d-title">${Utils.esc(d.title || "无题")}</div>
-            <div class="d-preview">${Utils.esc((d.content||"").slice(0,60))}</div>
-          </button>`).join(""), {});
+    if(cell && cell.dataset.type){
+      const dk = cell.dataset.date;
+      if(cell.dataset.type === "diary"){
+        const ds = Store.state.diaries.filter(d => d.date === dk);
+        if(ds.length === 1) diaryView(ds[0].id);
+        else if(ds.length > 1){
+          openModal(`${Utils.fmtCNFull(dk)} · ${ds.length} 篇日记`, ds.map(d => `
+            <button class="diary-item" style="text-align:left;width:100%;cursor:pointer" data-action="diary-view" data-id="${d.id}">
+              <div class="d-title">${Utils.esc(d.title || "无题")}</div>
+              <div class="d-preview">${Utils.esc((d.content||"").slice(0,60))}</div>
+            </button>`).join(""), {});
+        }
+      }
+      else if(cell.dataset.type === "workout"){
+        const ws = Store.state.workouts.filter(w => w.date === dk);
+        if(!ws.length){ toast(`${Utils.fmtCNFull(dk)} · 当天没有运动记录`); return; }
+        openModal(`${Utils.fmtCNFull(dk)} · 运动记录`, ws.map(w => `
+          <div class="mood-card">
+            <span class="m-emoji">${Utils.esc(WORKOUT_ICON[w.type] || "💪")}</span>
+            <div class="m-info"><b>${Utils.esc(w.type)} · ${Utils.esc(w.dur)} 分钟</b><p>强度${Utils.esc(w.intensity)}${w.kcal ? ` · 约 ${Utils.esc(w.kcal)} kcal` : ""}${w.note ? " · " + Utils.esc(w.note) : ""}</p></div>
+          </div>`).join(""), {});
       }
     }
     const tcell = e.target.closest(".cal-cell[data-type='taskcal']");
@@ -2510,20 +2551,22 @@ function bindEvents(){
   document.addEventListener("keydown", e => {
     if(e.key === "Escape"){ closeModal(); document.getElementById("quick-sheet").hidden = true; }
   });
-  document.getElementById("import-file")?.addEventListener("change", e => {
-    const f = e.target.files[0];
-    if(!f) return;
-    const r = new FileReader();
-    r.onload = () => {
-      try{
-        Store.importJSON(r.result);
-        toast("数据导入成功 ✅");
-        closeModal();
-        View.renderAll();
-      }catch(err){ toast("导入失败：" + err.message, "err"); }
-    };
-    r.readAsText(f);
-    e.target.value = "";
+  document.addEventListener("change", e => {
+    if(e.target && e.target.id === "import-file"){
+      const f = e.target.files[0];
+      if(!f) return;
+      const r = new FileReader();
+      r.onload = () => {
+        try{
+          Store.importJSON(r.result);
+          toast("数据导入成功 ✅");
+          closeModal();
+          View.renderAll();
+        }catch(err){ toast("导入失败：" + err.message, "err"); }
+      };
+      r.readAsText(f);
+      e.target.value = "";
+    }
   });
 }
 
@@ -2601,7 +2644,6 @@ function handleAction(el, e){
     case "workout-edit": workoutModal(id); break;
     case "workout-del": confirmModal("删除这条运动记录？", () => { Store.removeWorkout(id); toast("已删除"); View.renderAll(); }); break;
     case "workout-save": workoutSave(id); break;
-    case "kcal-estimate": estimateKcal(); break;
 
     case "metric-add": metricModal(); break;
     case "metric-edit": metricModal(id); break;
@@ -2681,7 +2723,8 @@ function handleAction(el, e){
     case "import-json": document.getElementById("import-file")?.click(); break;
     case "reset-data": confirmModal("确定清空全部数据吗？此操作不可恢复，建议先导出备份。", () => { Store.resetAll(); closeModal(); View.renderAll(); Focus.init(); toast("数据已清空"); }, "清空全部数据"); break;
 
-    case "open-quick": quickSheet(el.dataset.quick || ""); break;
+    case "open-quick": quickSheet(el.dataset.quick || "menu"); break;
+    case "quick-go": quickSheet(el.dataset.quick); break;
     case "quick-water": {
       let ml = Number(el.dataset.ml);
       if(!ml){ openModal("自定义喝水", `<label>喝水量（ml）<input type="number" id="wc-ml" value="250" min="10" max="2000"></label><div class="form-actions"><button class="primary-btn" data-action="water-custom-save">记录</button></div>`); return; }
